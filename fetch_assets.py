@@ -2,7 +2,7 @@
 the interior themes' furniture models included).
 python3 fetch_assets.py [--tour]    files already present are skipped; --tour adds the dusk sky for blender/cinema.py
 The server's home page runs the same download from its "Download materials" button."""
-import json, os, sys, urllib.request
+import http.client, json, os, shutil, socket, sys, tempfile, urllib.request
 
 import themes
 
@@ -20,8 +20,36 @@ SKY, TOUR_SKY = "kloofendal_48d_partly_cloudy_puresky", "qwantani_dusk_2_puresky
 UA = {"User-Agent": "planto3d-fetch/1.0"}
 
 
+def ipv4_connection(address, timeout, source_address=None):
+    """Resolve HTTPS hosts to IPv4 so an unavailable IPv6 route cannot stall each asset request."""
+    host, port = address
+    errors = []
+    for _, _, _, _, sockaddr in socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM):
+        try:
+            return socket.create_connection(sockaddr, timeout, source_address)
+        except OSError as e:
+            errors.append(e)
+    if errors:
+        raise errors[-1]
+    raise OSError(f"no IPv4 address found for {host}")
+
+
+class IPv4HTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = ipv4_connection
+
+
+class IPv4HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(IPv4HTTPSConnection, req, context=self._context)
+
+
+OPENER = urllib.request.build_opener(IPv4HTTPSHandler())
+
+
 def get(url):
-    return urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60).read()
+    return OPENER.open(urllib.request.Request(url, headers=UA), timeout=60).read()
 
 
 def save(url, path):
@@ -29,11 +57,18 @@ def save(url, path):
         return
     if not os.path.realpath(path).startswith(os.path.realpath(ROOT) + os.sep):     # (file names come from the web reply)
         raise ValueError(f"refusing to write outside the assets folder: {path}")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    data = get(url)
-    with open(path + ".part", "wb") as f:
-        f.write(data)
-    os.replace(path + ".part", path)        # a download cut short never leaves a half-written file under the real name
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".download-", suffix=".part", dir=folder)
+    os.close(fd)
+    try:
+        data = get(url)
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)                 # a download cut short never leaves a half-written file under the real name
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def files(asset):
@@ -64,12 +99,24 @@ def fetch(progress=lambda done, total, name: None, tour=False):
                 for rel, inc in g["include"].items():
                     save(inc["url"], os.path.join(d, rel))
                 save(g["url"], os.path.join(d, os.path.basename(g["url"])))     # last: missing() counts the model by this file
-            elif kind == "texture":       # into name.part/, renamed when whole: missing() counts the texture by its folder
+            elif kind == "texture":       # commit a private staging folder only after all maps are downloaded
                 d = os.path.join(ROOT, "textures", name)
-                for key, short in (("Diffuse", "diff"), ("nor_gl", "nor"), ("Rough", "rough")):
-                    if key in f:
-                        save(f[key]["1k"]["jpg"]["url"], os.path.join(d + ".part", f"{short}.jpg"))
-                os.replace(d + ".part", d)
+                parent = os.path.dirname(d)
+                os.makedirs(parent, exist_ok=True)
+                stage = tempfile.mkdtemp(prefix=f".{name}-", suffix=".part", dir=parent)
+                try:
+                    for key, short in (("Diffuse", "diff"), ("nor_gl", "nor"), ("Rough", "rough")):
+                        if key in f:
+                            save(f[key]["1k"]["jpg"]["url"], os.path.join(stage, f"{short}.jpg"))
+                    try:
+                        os.rename(stage, d)
+                        stage = ""
+                    except OSError:
+                        if not os.path.isdir(d):
+                            raise
+                finally:
+                    if stage and os.path.isdir(stage):
+                        shutil.rmtree(stage)
             elif name == SKY:
                 save(f["hdri"]["1k"]["hdr"]["url"], os.path.join(ROOT, "hdri", "sky.hdr"))
             else:

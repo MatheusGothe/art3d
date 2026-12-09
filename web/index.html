@@ -75,8 +75,6 @@ const FIX = {
 };
 async function checkSystem() {
   const s = await fetch('/api/system').then((r) => r.json()), m = s.materials;
-  drop.classList.toggle('busy', !s.ready);
-  $('file').disabled = !s.ready;
   $('setup').hidden = s.ready;
   $('steps').textContent = s.ready ? `Detect → Review → Build → Walk · Blender ${s.blender.version} ready` : '';
   $('checks').replaceChildren(...Object.keys(FIX).filter((k) => !s[k].ok).map((k) => el('li', '', FIX[k](s[k]))));
