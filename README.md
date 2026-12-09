@@ -252,3 +252,4 @@ GitHub Actions runs `tests/run_all.sh` on every push to `main` and every pull re
 - [three.js](https://threejs.org) (MIT) for the viewer.
 - [Blender](https://www.blender.org) for building and baking.
 - [Poly Haven](https://polyhaven.com) for the CC0 textures, models and skies.
+# art3d
